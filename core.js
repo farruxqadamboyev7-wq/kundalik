@@ -97,6 +97,66 @@
     return list;
   }
 
+  /* ---------- iPhone Calendar (.ics) for the web version ---------- */
+  const ICS_TZ = "Asia/Samarkand"; // UTC+5, no daylight saving
+  const ICS_BYDAY = { 1: "SU", 2: "MO", 3: "TU", 4: "WE", 5: "TH", 6: "FR", 7: "SA" };
+
+  function icsEscape(s) { return String(s).replace(/\\/g, "\\\\").replace(/;/g, "\\;").replace(/,/g, "\\,").replace(/\r?\n/g, "\\n"); }
+  // RFC 5545: lines longer than 75 octets are folded with CRLF + space.
+  function icsFold(line) {
+    const bytes = (s) => (typeof TextEncoder !== "undefined" ? new TextEncoder().encode(s).length : Buffer.byteLength(s));
+    if (bytes(line) <= 75) return line;
+    const out = []; let cur = "";
+    for (const ch of line) {
+      if (bytes(cur + ch) > (out.length ? 74 : 75)) { out.push(cur); cur = ""; }
+      cur += ch;
+    }
+    out.push(cur);
+    return out.join("\r\n ");
+  }
+  function icsUtcStamp(d) {
+    return d.getUTCFullYear() + pad(d.getUTCMonth() + 1) + pad(d.getUTCDate()) + "T" + pad(d.getUTCHours()) + pad(d.getUTCMinutes()) + pad(d.getUTCSeconds()) + "Z";
+  }
+
+  // Builds one calendar with a repeating event + on-time alarm per enabled reminder.
+  // today: "YYYY-MM-DD" (first day of the series), now: Date for DTSTAMP.
+  function buildICS(notifSettings, today, now) {
+    now = now || new Date();
+    const L = [
+      "BEGIN:VCALENDAR", "VERSION:2.0", "PRODID:-//Kundalik//Eslatmalar//UZ", "CALSCALE:GREGORIAN", "METHOD:PUBLISH",
+      "X-WR-CALNAME:Kundalik", "X-WR-TIMEZONE:" + ICS_TZ,
+      "BEGIN:VTIMEZONE", "TZID:" + ICS_TZ,
+      "BEGIN:STANDARD", "DTSTART:19700101T000000", "TZOFFSETFROM:+0500", "TZOFFSETTO:+0500", "TZNAME:+05", "END:STANDARD",
+      "END:VTIMEZONE",
+    ];
+    let count = 0;
+    NOTIFS.forEach((n) => {
+      const st = notifSettings && notifSettings[n.key];
+      if (!st || !st.on || !validTime(st.time)) return;
+      const hhmm = st.time.replace(":", "");
+      // The first occurrence must match the rule: for Tue/Thu find the next such day.
+      let start = today;
+      if (n.weekdays) { for (let i = 0; i < 7 && !n.weekdays.includes(weekday(start) + 1); i++) start = addDays(start, 1); }
+      const rrule = n.weekdays ? "FREQ=WEEKLY;BYDAY=" + n.weekdays.map((w) => ICS_BYDAY[w]).join(",") : "FREQ=DAILY";
+      L.push(
+        "BEGIN:VEVENT",
+        "UID:kundalik-" + n.key + "@farruxqadamboyev7-wq.github.io",
+        "DTSTAMP:" + icsUtcStamp(now),
+        "DTSTART;TZID=" + ICS_TZ + ":" + start.replace(/-/g, "") + "T" + hhmm + "00",
+        "DURATION:PT10M",
+        "RRULE:" + rrule,
+        "SUMMARY:" + icsEscape(n.body),
+        "DESCRIPTION:" + icsEscape("Kundalik eslatmasi (" + n.when.toLowerCase() + ")"),
+        "TRANSP:TRANSPARENT",
+        "BEGIN:VALARM", "ACTION:DISPLAY", "DESCRIPTION:" + icsEscape(n.body), "TRIGGER;RELATED=START:PT0M", "END:VALARM",
+        "END:VEVENT"
+      );
+      count++;
+    });
+    L.push("END:VCALENDAR");
+    return { text: L.map(icsFold).join("\r\n") + "\r\n", count };
+  }
+
   /* ---------- dates (always local time, never UTC) ---------- */
   function pad(n) { return String(n).padStart(2, "0"); }
   function dateKey(d) { return d.getFullYear() + "-" + pad(d.getMonth() + 1) + "-" + pad(d.getDate()); }
@@ -226,6 +286,7 @@
     streak, averagePct, sportDaysInMonth, totalWordsCount,
     parseTimeRange, sortSchedule, scheduleStatus,
     NOTIFS, NOTIF_IDS, TEST_NOTIF_ID, validTime, defaultNotifSettings, normalizeState, buildNotifications,
+    ICS_TZ, buildICS,
   };
   if (typeof module !== "undefined" && module.exports) module.exports = api;
   else root.Core = api;

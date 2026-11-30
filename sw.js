@@ -1,5 +1,5 @@
 /* Kundalik service worker: works offline after the first visit. */
-const CACHE = "kundalik-v2";
+const CACHE = "kundalik-v3";
 const ASSETS = [
   "./",
   "./index.html",

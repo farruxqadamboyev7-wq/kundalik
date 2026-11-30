@@ -507,6 +507,33 @@
     file.addEventListener("change", () => { if (file.files[0]) importData(file.files[0]); file.value = ""; });
   }
 
+  // Web version: hand the reminders to iPhone Calendar as an .ics file.
+  async function addToCalendar(forceDownload) {
+    const ics = C.buildICS(state.settings.notifications, todayKey(), new Date());
+    if (!ics.count) { toast("Hech bir eslatma yoqilmagan"); return; }
+    const name = "kundalik-eslatmalar.ics";
+    const blob = new Blob([ics.text], { type: "text/calendar;charset=utf-8" });
+    const done = () => {
+      state.settings.calendarAddedAt = new Date().toISOString();
+      state.settings.calendarStale = false; save();
+      const cc = view.querySelector("#calChanged"); if (cc) cc.hidden = true;
+    };
+    if (!forceDownload) {
+      try {
+        const f = new File([blob], name, { type: "text/calendar" });
+        if (navigator.canShare && navigator.canShare({ files: [f] })) {
+          await navigator.share({ files: [f], title: "Kundalik eslatmalari" });
+          done(); return;
+        }
+      } catch (e) { if (e && e.name === "AbortError") return; }
+    }
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url; a.download = name; document.body.appendChild(a); a.click(); a.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 10000);
+    done(); toast("Fayl tayyor");
+  }
+
   async function exportData() {
     const name = "kundalik-" + todayKey() + ".json";
     const json = JSON.stringify({ app: "kundalik", exportedAt: new Date().toISOString(), data: state }, null, 2);
@@ -589,7 +616,7 @@
     const ns = state.settings.notifications;
     let status = "";
     if (!Native.isNative) {
-      status = `<div class="note">Eslatmalar faqat iPhone ilovasida (Kundalik App) ishlaydi. Bu yerdagi sozlamalar saqlanadi.</div>`;
+      status = `<div class="note">Veb-versiya o'zi eslatma yubora olmaydi. Vaqtlarni tanlang va pastdagi tugma bilan eslatmalarni <b>iPhone Kalendari</b>ga qo'shing. Keyin eslatmalarni Kalendar yuboradi.</div>`;
     } else if (notifPermission === "denied") {
       status = `<div class="note warn">Bildirishnomalarga ruxsat berilmagan. iPhone'da Sozlamalar (Settings) &gt; Kundalik &gt; Bildirishnomalar (Notifications) bo'limidan yoqing.</div>`;
     } else if (notifPermission !== "granted") {
@@ -616,13 +643,25 @@
               <input class="input" type="time" value="${ns[n.key].time}" ${ns[n.key].on ? "" : "disabled"}></label>
           </div>`).join("")}
       </div>
-      ${Native.isNative ? '<button class="btn btn-block" id="testNotif" style="margin-top:16px">Sinov: 5 soniyadan keyin eslatma</button>' : ""}
+      ${Native.isNative ? '<button class="btn btn-block" id="testNotif" style="margin-top:16px">Sinov: 5 soniyadan keyin eslatma</button>' : `
+      <button class="btn btn-primary btn-block" id="addCal" style="margin-top:16px">Eslatmalarni iPhone kalendariga qo'shish</button>
+      <div id="calChanged" class="note warn" style="margin-top:10px" ${state.settings.calendarStale ? "" : "hidden"}>Vaqtlar o'zgardi. Kalendar'dagi eski "Kundalik" tadbirlarini o'chiring va tugmani qayta bosing.</div>
+      <p class="muted small" style="margin-top:10px">Tugma bitta fayl tayyorlaydi. Uni ochsangiz, iPhone Kalendari "Hammasini qo'shish" deb so'raydi. Har bir eslatma o'z vaqtida takrorlanadi (Toshkent/Samarqand vaqti).</p>
+      <button class="link-btn" id="dlCal" style="width:100%">Faylni yuklab olish (.ics)</button>`}
     `;
     const changed = async () => {
+      if (!Native.isNative && state.settings.calendarAddedAt) {
+        state.settings.calendarStale = true;
+        const cc = view.querySelector("#calChanged"); if (cc) cc.hidden = false;
+      }
       save();
       const ok = await applyNotifications();
       toast(Native.isNative && !ok ? "Saqlandi (ruxsat yo'q)" : "Saqlandi");
     };
+    const ac = view.querySelector("#addCal");
+    if (ac) ac.addEventListener("click", () => addToCalendar(false));
+    const dc = view.querySelector("#dlCal");
+    if (dc) dc.addEventListener("click", () => addToCalendar(true));
     view.querySelectorAll(".notif").forEach((card) => {
       const key = card.dataset.key;
       const sw = card.querySelector(".switch"), ti = card.querySelector("input[type=time]");
