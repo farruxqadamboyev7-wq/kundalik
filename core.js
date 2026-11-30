@@ -49,6 +49,54 @@
 
   const BOOK_STATUSES = ["O'qilmagan", "O'qiyapman", "Tugatdim"];
 
+  /* ---------- notifications (used by the iPhone app) ---------- */
+  const NOTIFS = [
+    { key: "wake", body: "Tur! Yangi kun boshlandi", when: "Har kuni", time: "05:30", weekdays: null, ids: [101] },
+    { key: "sport", body: "Sport vaqti!", when: "Seshanba va payshanba", time: "18:30", weekdays: [3, 5], ids: [102, 103] }, // 1 = Sunday (iOS)
+    { key: "evening", body: "Bugungi belgilarni qo'ying", when: "Har kuni", time: "21:15", weekdays: null, ids: [104] },
+  ];
+  const NOTIF_IDS = [101, 102, 103, 104];
+  const TEST_NOTIF_ID = 199;
+
+  function validTime(t) { return typeof t === "string" && /^([01]\d|2[0-3]):[0-5]\d$/.test(t); }
+
+  function defaultNotifSettings() {
+    const o = {};
+    NOTIFS.forEach((n) => { o[n.key] = { on: true, time: n.time }; });
+    return o;
+  }
+
+  // Fills in missing fields so old saved data and imported files keep working.
+  function normalizeState(s) {
+    if (!s.settings || typeof s.settings !== "object") s.settings = {};
+    const cur = s.settings.notifications && typeof s.settings.notifications === "object" ? s.settings.notifications : {};
+    const out = {};
+    NOTIFS.forEach((n) => {
+      const c = cur[n.key] || {};
+      out[n.key] = { on: typeof c.on === "boolean" ? c.on : true, time: validTime(c.time) ? c.time : n.time };
+    });
+    s.settings.notifications = out;
+    if (!s.settings.askedPermission) s.settings.askedPermission = false;
+    return s;
+  }
+
+  // Builds the list for LocalNotifications.schedule({ notifications }).
+  function buildNotifications(notifSettings) {
+    const list = [];
+    NOTIFS.forEach((n) => {
+      const st = notifSettings && notifSettings[n.key];
+      if (!st || !st.on || !validTime(st.time)) return;
+      const [hour, minute] = st.time.split(":").map(Number);
+      const days = n.weekdays || [null];
+      days.forEach((wd, i) => {
+        const on = { hour, minute };
+        if (wd) on.weekday = wd;
+        list.push({ id: n.ids[i], title: "Kundalik", body: n.body, schedule: { on, repeats: true, allowWhileIdle: true } });
+      });
+    });
+    return list;
+  }
+
   /* ---------- dates (always local time, never UTC) ---------- */
   function pad(n) { return String(n).padStart(2, "0"); }
   function dateKey(d) { return d.getFullYear() + "-" + pad(d.getMonth() + 1) + "-" + pad(d.getDate()); }
@@ -74,6 +122,7 @@
       schedule: DEFAULT_SCHEDULE.map(([time, text]) => ({ id: uid(), time, text })),
       books: DEFAULT_BOOKS.map(([title, author]) => ({ id: uid(), title, author, status: "O'qilmagan", start: "", end: "" })),
       words: [],
+      settings: { notifications: defaultNotifSettings(), askedPermission: false },
     };
   }
 
@@ -176,6 +225,7 @@
     defaultState, isValidState, habitsFor, isSportDay, scoreRaw, scorePct, doneCount,
     streak, averagePct, sportDaysInMonth, totalWordsCount,
     parseTimeRange, sortSchedule, scheduleStatus,
+    NOTIFS, NOTIF_IDS, TEST_NOTIF_ID, validTime, defaultNotifSettings, normalizeState, buildNotifications,
   };
   if (typeof module !== "undefined" && module.exports) module.exports = api;
   else root.Core = api;

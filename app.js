@@ -12,7 +12,7 @@
   function load() {
     try {
       const s = JSON.parse(localStorage.getItem(STORE_KEY));
-      if (C.isValidState(s)) return s;
+      if (C.isValidState(s)) return C.normalizeState(s);
     } catch (e) { /* ignore */ }
     const s = C.defaultState(todayKey());
     localStorage.setItem(STORE_KEY, JSON.stringify(s));
@@ -25,6 +25,53 @@
   }
   // Ask the browser not to clear our data (helps on iOS when installed).
   if (navigator.storage && navigator.storage.persist) navigator.storage.persist().catch(() => {});
+
+  /* ---------- native app (Capacitor) ---------- */
+  // In the iPhone app Capacitor injects window.Capacitor; in Safari it does not exist.
+  const Native = (function () {
+    const cap = window.Capacitor;
+    const isNative = !!(cap && typeof cap.isNativePlatform === "function" && cap.isNativePlatform());
+    let LN = null;
+    if (isNative) {
+      LN = (cap.Plugins && cap.Plugins.LocalNotifications) ||
+        (typeof cap.registerPlugin === "function" ? cap.registerPlugin("LocalNotifications") : null);
+    }
+    return { isNative, LN };
+  })();
+  let notifPermission = Native.LN ? "unknown" : "unsupported";
+
+  async function refreshPermission() {
+    if (!Native.LN) return notifPermission;
+    try { notifPermission = (await Native.LN.checkPermissions()).display; } catch (e) { notifPermission = "unknown"; }
+    return notifPermission;
+  }
+
+  // Cancels our reminders and schedules them again from the settings.
+  async function applyNotifications() {
+    if (!Native.LN) return false;
+    try {
+      await Native.LN.cancel({ notifications: C.NOTIF_IDS.map((id) => ({ id })) });
+      if ((await refreshPermission()) !== "granted") return false;
+      const list = C.buildNotifications(state.settings.notifications);
+      if (list.length) await Native.LN.schedule({ notifications: list });
+      return true;
+    } catch (e) { console.warn("notifications", e); return false; }
+  }
+
+  async function askPermission() {
+    if (!Native.LN) return;
+    try { notifPermission = (await Native.LN.requestPermissions()).display; } catch (e) { /* ignore */ }
+    state.settings.askedPermission = true; save();
+    await applyNotifications();
+  }
+
+  async function initNotifications() {
+    if (!Native.LN) return;
+    const p = await refreshPermission();
+    if (p === "prompt" || p === "prompt-with-rationale") await askPermission();
+    else await applyNotifications();
+    if (currentTab() === "sozlamalar") render();
+  }
 
   function dayRec(k) {
     if (!state.days[k]) state.days[k] = { checks: {}, words: 0 };
@@ -55,15 +102,16 @@
   const CHECK_SVG = '<svg viewBox="0 0 24 24"><path d="M5 12.5l4.5 4.5L19 7.5"/></svg>';
 
   /* ---------- routing ---------- */
-  const TABS = ["bugun", "tartib", "kitoblar", "sozlar", "natija"];
+  const TABS = ["bugun", "tartib", "kitoblar", "sozlar", "natija", "sozlamalar"];
   let viewDate = todayKey();
   let lastToday = todayKey();
 
   function currentTab() { const h = location.hash.slice(1); return TABS.includes(h) ? h : "bugun"; }
   function render() {
     const tab = currentTab();
-    document.querySelectorAll(".tabbar a").forEach((a) => a.classList.toggle("active", a.dataset.tab === tab));
-    ({ bugun: renderToday, tartib: renderSchedule, kitoblar: renderBooks, sozlar: renderWords, natija: renderStats })[tab]();
+    const navTab = tab === "sozlamalar" ? "natija" : tab;
+    document.querySelectorAll(".tabbar a").forEach((a) => a.classList.toggle("active", a.dataset.tab === navTab));
+    ({ bugun: renderToday, tartib: renderSchedule, kitoblar: renderBooks, sozlar: renderWords, natija: renderStats, sozlamalar: renderSettings })[tab]();
   }
   window.addEventListener("hashchange", () => { closeModal(); window.scrollTo(0, 0); renderSchedule.scrolled = false; render(); });
 
@@ -73,7 +121,15 @@
     if (t !== lastToday) { if (viewDate === lastToday) viewDate = t; lastToday = t; render(); }
     else if (currentTab() === "tartib") render();
   }
-  document.addEventListener("visibilitychange", () => { if (!document.hidden) checkNewDay(); });
+  document.addEventListener("visibilitychange", async () => {
+    if (document.hidden) return;
+    checkNewDay();
+    // The user may have changed notification permission in iPhone Settings.
+    if (Native.LN) {
+      const before = notifPermission;
+      if ((await refreshPermission()) !== before) { await applyNotifications(); if (currentTab() === "sozlamalar") render(); }
+    }
+  });
   setInterval(checkNewDay, 60 * 1000);
 
   /* =====================================================
@@ -404,7 +460,13 @@
     const a7 = C.averagePct(state, today, 7), a28 = C.averagePct(state, today, 28);
     const days = C.lastNDays(today, 14);
     view.innerHTML = `
-      <h1>Natija</h1>
+      <div class="page-head">
+        <h1>Natija</h1>
+        <a class="btn" href="#sozlamalar" id="toSettings">
+          <svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="3.2"/><path d="M19.4 15a1.7 1.7 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.8-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-1.1-1.5 1.7 1.7 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.8 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.7 1.7 0 0 0 1.5-1.1 1.7 1.7 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.8.3H9a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.8V9a1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1z"/></svg>
+          Sozlamalar
+        </a>
+      </div>
       <div class="stats-grid">
         <div class="stat"><b>${a7 == null ? "0" : a7}%</b><span>O'rtacha, oxirgi 7 kun</span></div>
         <div class="stat"><b>${a28 == null ? "0" : a28}%</b><span>O'rtacha, oxirgi 28 kun</span></div>
@@ -433,11 +495,13 @@
       <div class="stack">
         <button class="btn btn-block" id="exp">Ma'lumotlarni saqlash</button>
         <button class="btn btn-block" id="imp">Ma'lumotlarni tiklash</button>
-        <input type="file" id="impFile" accept="application/json,.json" hidden>
+        <input type="file" id="impFile" accept="application/json,.json,text/plain" hidden>
+        <button class="link-btn" id="impText" style="width:100%">Matn orqali tiklash</button>
         <p class="muted small">Ma'lumotlar faqat shu telefonda saqlanadi. Vaqti-vaqti bilan nusxa olib qo'ying.</p>
       </div>
     `;
     view.querySelector("#exp").addEventListener("click", exportData);
+    view.querySelector("#impText").addEventListener("click", importTextModal);
     const file = view.querySelector("#impFile");
     view.querySelector("#imp").addEventListener("click", () => file.click());
     file.addEventListener("change", () => { if (file.files[0]) importData(file.files[0]); file.value = ""; });
@@ -454,6 +518,7 @@
         return;
       }
     } catch (e) { if (e && e.name === "AbortError") return; }
+    if (Native.isNative) { exportTextModal(json); return; }
     const url = URL.createObjectURL(blob);
     const a = document.createElement("a");
     a.href = url; a.download = name; document.body.appendChild(a); a.click(); a.remove();
@@ -461,25 +526,134 @@
     toast("Fayl saqlandi");
   }
 
+  // Fallback when a file cannot be shared: show the JSON so it can be copied.
+  function exportTextModal(json) {
+    openModal(`
+      <h2>Ma'lumotlarni saqlash</h2>
+      <p class="muted small">Matnni nusxalab, Eslatmalar (Notes) yoki Telegram'ga saqlab qo'ying.</p>
+      <textarea class="input" id="expText" readonly style="min-height:200px;font-size:12px">${esc(json)}</textarea>
+      <div class="grid-2" style="margin-top:12px">
+        <button class="btn" data-close>Yopish</button>
+        <button class="btn btn-primary" id="copyJson">Nusxalash</button>
+      </div>`, (el) => {
+      el.querySelector("#copyJson").addEventListener("click", async () => {
+        const ta = el.querySelector("#expText");
+        try { await navigator.clipboard.writeText(json); }
+        catch (e) { ta.focus(); ta.select(); document.execCommand("copy"); }
+        toast("Nusxa olindi");
+      });
+    });
+  }
+
+  function importTextModal() {
+    openModal(`
+      <h2>Matn orqali tiklash</h2>
+      <p class="muted small">Saqlangan JSON matnni shu yerga qo'ying.</p>
+      <textarea class="input" id="impArea" style="min-height:200px;font-size:12px" placeholder='{"app":"kundalik", ...}'></textarea>
+      <div class="grid-2" style="margin-top:12px">
+        <button class="btn" data-close>Bekor qilish</button>
+        <button class="btn btn-primary" id="impGo">Tiklash</button>
+      </div>`, (el) => {
+      el.querySelector("#impGo").addEventListener("click", () => {
+        if (restoreFromText(el.querySelector("#impArea").value)) closeModal();
+      });
+    });
+  }
+
+  function restoreFromText(text) {
+    let data;
+    try {
+      const obj = JSON.parse(text);
+      data = obj && obj.data ? obj.data : obj;
+      if (!C.isValidState(data)) throw new Error("bad");
+    } catch (e) { toast("Fayl noto'g'ri"); return false; }
+    if (!confirm("Hozirgi ma'lumotlar fayldagilar bilan almashtiriladi. Davom etasizmi?")) return false;
+    // Keep this phone's reminder settings if the file has none.
+    const keepSettings = state.settings;
+    state = C.normalizeState(data.settings ? data : Object.assign(data, { settings: keepSettings }));
+    if (!state.startDate) state.startDate = Object.keys(state.days).sort()[0] || todayKey();
+    save(); viewDate = todayKey(); render(); applyNotifications(); toast("Ma'lumotlar tiklandi");
+    return true;
+  }
+
   function importData(file) {
     const reader = new FileReader();
-    reader.onload = () => {
-      try {
-        const obj = JSON.parse(reader.result);
-        const data = obj && obj.data ? obj.data : obj;
-        if (!C.isValidState(data)) throw new Error("bad");
-        if (!confirm("Hozirgi ma'lumotlar fayldagilar bilan almashtiriladi. Davom etasizmi?")) return;
-        state = data;
-        if (!state.startDate) state.startDate = Object.keys(state.days).sort()[0] || todayKey();
-        save(); viewDate = todayKey(); render(); toast("Ma'lumotlar tiklandi");
-      } catch (e) { toast("Fayl noto'g'ri"); }
-    };
+    reader.onload = () => restoreFromText(String(reader.result));
     reader.readAsText(file);
+  }
+
+  /* =====================================================
+     Sozlamalar
+     ===================================================== */
+  function renderSettings() {
+    const ns = state.settings.notifications;
+    let status = "";
+    if (!Native.isNative) {
+      status = `<div class="note">Eslatmalar faqat iPhone ilovasida (Kundalik App) ishlaydi. Bu yerdagi sozlamalar saqlanadi.</div>`;
+    } else if (notifPermission === "denied") {
+      status = `<div class="note warn">Bildirishnomalarga ruxsat berilmagan. iPhone'da Sozlamalar (Settings) &gt; Kundalik &gt; Bildirishnomalar (Notifications) bo'limidan yoqing.</div>`;
+    } else if (notifPermission !== "granted") {
+      status = `<div class="note">Eslatmalar ishlashi uchun ruxsat bering.<br><button class="btn btn-primary btn-block" id="askPerm" style="margin-top:10px">Ruxsat berish</button></div>`;
+    } else {
+      status = `<div class="note ok">Eslatmalar yoqilgan.</div>`;
+    }
+    view.innerHTML = `
+      <a href="#natija" class="back">&#8249; Natija</a>
+      <h1>Sozlamalar</h1>
+      <h2>Eslatmalar</h2>
+      ${status}
+      <div class="stack" style="margin-top:12px">
+        ${C.NOTIFS.map((n) => `
+          <div class="card notif ${ns[n.key].on ? "" : "is-off"}" data-key="${n.key}">
+            <div class="row">
+              <div class="grow">
+                <div class="notif-title">${esc(n.body)}</div>
+                <div class="muted small">${n.when}</div>
+              </div>
+              <button class="switch" role="switch" aria-checked="${ns[n.key].on}" aria-label="${esc(n.body)}"><span></span></button>
+            </div>
+            <label class="field" style="margin-top:12px"><span>Vaqti</span>
+              <input class="input" type="time" value="${ns[n.key].time}" ${ns[n.key].on ? "" : "disabled"}></label>
+          </div>`).join("")}
+      </div>
+      ${Native.isNative ? '<button class="btn btn-block" id="testNotif" style="margin-top:16px">Sinov: 5 soniyadan keyin eslatma</button>' : ""}
+    `;
+    const changed = async () => {
+      save();
+      const ok = await applyNotifications();
+      toast(Native.isNative && !ok ? "Saqlandi (ruxsat yo'q)" : "Saqlandi");
+    };
+    view.querySelectorAll(".notif").forEach((card) => {
+      const key = card.dataset.key;
+      const sw = card.querySelector(".switch"), ti = card.querySelector("input[type=time]");
+      sw.addEventListener("click", () => {
+        ns[key].on = !ns[key].on;
+        sw.setAttribute("aria-checked", ns[key].on);
+        card.classList.toggle("is-off", !ns[key].on);
+        ti.disabled = !ns[key].on;
+        changed();
+      });
+      ti.addEventListener("change", () => {
+        if (!C.validTime(ti.value)) { ti.value = ns[key].time; return; }
+        ns[key].time = ti.value; changed();
+      });
+    });
+    const ap = view.querySelector("#askPerm");
+    if (ap) ap.addEventListener("click", async () => { await askPermission(); renderSettings(); });
+    const tn = view.querySelector("#testNotif");
+    if (tn) tn.addEventListener("click", async () => {
+      if ((await refreshPermission()) !== "granted") { await askPermission(); if (notifPermission !== "granted") { renderSettings(); return; } }
+      try {
+        await Native.LN.schedule({ notifications: [{ id: C.TEST_NOTIF_ID, title: "Kundalik", body: "Sinov eslatmasi ishlayapti", schedule: { at: new Date(Date.now() + 5000) } }] });
+        toast("5 soniya kuting. Ilovani yopsangiz ham bo'ladi");
+      } catch (e) { toast("Xato: eslatma qo'yilmadi"); }
+    });
   }
 
   /* ---------- start ---------- */
   render();
-  if ("serviceWorker" in navigator) {
+  initNotifications();
+  if (!Native.isNative && "serviceWorker" in navigator) {
     window.addEventListener("load", () => navigator.serviceWorker.register("sw.js").catch(() => {}));
   }
 })();

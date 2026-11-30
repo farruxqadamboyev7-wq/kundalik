@@ -1,0 +1,13 @@
+{
+  "appId": "uz.farrux.kundalik",
+  "appName": "Kundalik",
+  "webDir": "www",
+  "backgroundColor": "#0e1014",
+  "ios": {
+    "contentInset": "never",
+    "backgroundColor": "#0e1014"
+  },
+  "plugins": {
+    "LocalNotifications": {}
+  }
+}
